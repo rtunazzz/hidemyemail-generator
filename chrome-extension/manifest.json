@@ -1,0 +1,19 @@
+{
+  "manifest_version": 3,
+  "name": "Hide My Email Generator",
+  "description": "Generate, browse, and schedule Hide My Email addresses on iCloud.com.",
+  "version": "1.0.0",
+  "minimum_chrome_version": "116",
+  "incognito": "not_allowed",
+  "icons": { "128": "icon.png" },
+  "permissions": ["alarms", "scripting", "sidePanel", "storage"],
+  "host_permissions": ["https://www.icloud.com/*"],
+  "background": {
+    "service_worker": "worker.mjs",
+    "type": "module"
+  },
+  "action": {
+    "default_title": "Hide My Email Generator",
+    "default_icon": "icon.png"
+  }
+}
