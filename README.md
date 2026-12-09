@@ -27,6 +27,8 @@
 
 > You need an active iCloud+ subscription to generate Hide My Email addresses.
 
+The [Chrome extension](./chrome-extension/README.md) brings Generate, Addresses, and Scheduler to `www.icloud.com`.
+
 ## App Preview
 
 <p align="center">

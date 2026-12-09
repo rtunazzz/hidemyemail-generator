@@ -1,0 +1,121 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="description" content="Generate, browse, and schedule Hide My Email addresses on iCloud.">
+  <title>Hide My Email Generator</title>
+  <link rel="stylesheet" href="panel.css">
+  <script type="module" src="panel.mjs"></script>
+</head>
+<body>
+  <header class="shell">
+    <div class="toolbar">
+      <a class="identity" href="#generate">
+        <img src="icon.png" width="28" height="28" alt="">
+        Hide My Email
+      </a>
+      <button id="session" class="quiet" type="button" aria-label="Check iCloud session">Check session</button>
+    </div>
+    <nav aria-label="Pages">
+      <a href="#generate" aria-current="page">Generate</a>
+      <a href="#addresses">Addresses</a>
+      <a href="#scheduler">Scheduler</a>
+    </nav>
+  </header>
+
+  <main>
+    <p id="session-notice" class="notice" role="status" hidden></p>
+    <div role="status"><p id="rate-limit-notice" class="notice" hidden></p></div>
+    <noscript>Enable JavaScript to use this panel.</noscript>
+
+    <section id="generate" aria-labelledby="generate-heading">
+      <h1 id="generate-heading">Generate addresses</h1>
+      <p class="intro">Create Hide My Email addresses and copy the results.</p>
+      <form data-kind="manual">
+        <fieldset>
+          <div class="fields">
+            <label>Label
+              <input name="label" type="text" value="generated" maxlength="64" autocomplete="off" required>
+            </label>
+            <label>Quantity
+              <input name="target" type="number" inputmode="numeric" value="1" min="1" max="100" required>
+            </label>
+          </div>
+          <button class="primary" type="submit">Generate</button>
+        </fieldset>
+      </form>
+    </section>
+
+    <section id="addresses" aria-labelledby="addresses-heading" hidden>
+      <div class="section-head">
+        <h1 id="addresses-heading">Addresses</h1>
+        <button id="refresh-list" type="button">Refresh</button>
+      </div>
+      <div class="fields list-filters">
+        <input id="search" name="search" type="search" aria-label="Search addresses or labels" placeholder="Search addresses or labels" autocomplete="off">
+        <select id="filter" name="filter" aria-label="Address status">
+          <option value="all">All</option>
+          <option value="active">Active</option>
+          <option value="inactive">Inactive</option>
+        </select>
+      </div>
+      <p id="address-notice" class="secondary-text" role="status"></p>
+      <ul id="address-list" class="address-list" aria-label="iCloud addresses"></ul>
+    </section>
+
+    <section id="scheduler" aria-labelledby="scheduler-heading" hidden>
+      <div class="section-head">
+        <h1 id="scheduler-heading">Scheduler</h1>
+        <span id="scheduler-state" class="scheduler-state" role="status">Checking…</span>
+      </div>
+      <p class="intro">Create addresses until your target is reached. The scheduler retries after a rate limit.</p>
+      <p id="scheduler-retry" class="scheduler-retry" hidden>
+        <span id="scheduler-retry-label">Next attempt in</span>
+        <span id="scheduler-countdown" role="timer" aria-labelledby="scheduler-retry-label"></span>
+      </p>
+      <form data-kind="schedule">
+        <fieldset>
+          <label>Label
+            <input name="label" type="text" value="generated" maxlength="64" autocomplete="off" required>
+          </label>
+          <div class="fields">
+            <label>Target addresses
+              <input name="target" type="number" inputmode="numeric" value="100" min="1" max="100" required>
+            </label>
+            <label>Cooldown (min)
+              <input name="interval" type="number" inputmode="numeric" value="32" min="30" max="120" aria-describedby="interval-help" required>
+            </label>
+          </div>
+          <p id="interval-help" class="secondary-text">Choose 30 to 120 minutes. Keep an iCloud tab open.</p>
+          <button class="primary" type="submit">Start scheduler</button>
+        </fieldset>
+      </form>
+    </section>
+
+    <p id="command-notice" class="notice" role="status" hidden></p>
+    <section id="job" class="job" aria-labelledby="job-title" hidden>
+      <div class="section-head">
+        <h2 id="job-title">Progress</h2>
+        <span id="job-state" class="state" role="status"></span>
+      </div>
+      <p id="job-label" class="secondary-text"></p>
+      <p id="job-count" class="count"></p>
+      <progress id="job-progress" aria-label="Address generation progress"></progress>
+      <p id="job-detail" class="secondary-text"></p>
+      <div id="job-controls" class="buttons">
+        <button data-action="pause" type="button">Pause</button>
+        <button data-action="resume" type="button">Resume</button>
+        <button data-action="stop" type="button">Stop</button>
+      </div>
+      <div id="job-results" hidden>
+        <div class="section-head results-head">
+          <h3>Generated addresses</h3>
+          <button id="copy-results" type="button">Copy all</button>
+        </div>
+        <ul id="job-list" class="address-list" aria-label="Generated addresses"></ul>
+      </div>
+    </section>
+  </main>
+</body>
+</html>
