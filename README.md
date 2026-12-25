@@ -155,6 +155,10 @@ The app requires macOS 13 or newer. It bundles the CLI helper, so Python and
 2. Complete Apple's system account prompt or fallback sign-in form. The iCloud
    session is captured from the authenticated Hide My Email request before its
    page loads. The window closes automatically when the session validates.
+   If your Apple Account uses a passkey or security key, choose **Use Passkey or
+   Security Key…**. Apple only allows these in a full browser, so the app opens a
+   temporary Chrome, Edge, Brave, Vivaldi, or Chromium window, reads the iCloud
+   session from it, and then deletes that window's profile.
 3. Use **Generate** for one address or a batch, manage local and live iCloud
    inventory from **Addresses**, connect a receiving mailbox under **Inbox**,
    or use **Scheduler** to create addresses at a configurable interval until a

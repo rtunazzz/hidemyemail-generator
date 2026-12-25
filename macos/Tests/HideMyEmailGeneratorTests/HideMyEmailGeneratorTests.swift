@@ -1,4 +1,5 @@
 import Foundation
+import WebKit
 import XCTest
 
 @testable import HideMyEmailGenerator
@@ -180,6 +181,108 @@ final class HideMyEmailGeneratorTests: XCTestCase {
     request.setValue("other=value", forHTTPHeaderField: "Cookie")
 
     XCTAssertNil(ICloudCookieHeader.make(from: request, region: .global))
+  }
+
+  func testBrowserCookiesProduceSessionHeader() throws {
+    let cookies = [
+      ["name": "X-APPLE-WEBAUTH-USER", "value": "\"v=1:s=0:d=1\"", "domain": ".icloud.com"],
+      ["name": "other", "value": "decoy", "domain": ".example.com"],
+      ["name": "incomplete"],
+    ].compactMap(BrowserSignInSession.cookie)
+
+    XCTAssertEqual(
+      ICloudCookieHeader.make(from: cookies, region: .global),
+      "X-APPLE-WEBAUTH-USER=\"v=1:s=0:d=1\""
+    )
+  }
+
+  func testBrowserSessionReadsCookiesOverPrivatePipes() async throws {
+    let session = try fakeBrowser(targets: #"[{"type":"page"}]"#)
+    defer { session.close() }
+
+    let first = try await session.cookies()
+    let second = try await session.cookies()
+
+    XCTAssertEqual(first.map(\.name), ["X-APPLE-WEBAUTH-USER"])
+    XCTAssertEqual(second.first?.value, "user")
+  }
+
+  func testBrowserSessionReportsClosedWindow() async throws {
+    let session = try fakeBrowser(targets: "[]")
+    defer { session.close() }
+    do {
+      _ = try await session.cookies()
+      XCTFail("Expected the closed window to be reported")
+    } catch {
+      XCTAssertEqual(error as? BrowserSignInError, .closed)
+    }
+  }
+
+  func testBrowserSessionReportsQuitBrowserWithoutCrashing() async throws {
+    let session = try BrowserSignInSession(
+      executableURL: URL(fileURLWithPath: "/usr/bin/true"),
+      startURL: ICloudRegion.global.signInURL
+    )
+    defer { session.close() }
+    try await Task.sleep(nanoseconds: 300_000_000)
+    do {
+      _ = try await session.cookies()
+      XCTFail("Expected the exited browser to be reported")
+    } catch {
+      XCTAssertEqual(error as? BrowserSignInError, .closed)
+    }
+  }
+
+  @MainActor
+  func testSecurityKeyRequestIsDetectedButAutofillIsNot() async throws {
+    final class Handler: NSObject, WKScriptMessageHandler {
+      var count = 0
+      func userContentController(
+        _ controller: WKUserContentController, didReceive message: WKScriptMessage
+      ) {
+        count += 1
+      }
+    }
+    let handler = Handler()
+    let webView = WKWebView(frame: .zero)
+    SecurityKeyRequestDetector.install(
+      in: webView.configuration.userContentController, handler: handler)
+    webView.loadHTMLString("<p>test</p>", baseURL: URL(string: "https://example.com"))
+    while webView.isLoading { try await Task.sleep(nanoseconds: 50_000_000) }
+
+    for (options, expected) in [
+      ("{mediation: 'conditional', publicKey: {challenge: new Uint8Array(32)}}", 0),
+      ("{publicKey: {challenge: new Uint8Array(32)}}", 1),
+    ] {
+      _ = try await webView.callAsyncJavaScript(
+        "navigator.credentials.get(\(options)).catch(() => {}); return true",
+        arguments: [:], in: nil, contentWorld: .page)
+      try await Task.sleep(nanoseconds: 200_000_000)
+      XCTAssertEqual(handler.count, expected)
+    }
+  }
+
+  /// Speaks the browser's NUL-delimited protocol on descriptors 3 and 4.
+  private func fakeBrowser(targets: String) throws -> BrowserSignInSession {
+    let script = FileManager.default.temporaryDirectory
+      .appendingPathComponent("\(UUID().uuidString).sh")
+    addTeardownBlock { try? FileManager.default.removeItem(at: script) }
+    try """
+    #!/bin/bash
+    while IFS= read -r -d '' message <&3; do
+      id=$(sed -E 's/.*"id":([0-9]+).*/\\1/' <<<"$message")
+      printf '{"method":"Some.event","params":{}}\\0' >&4
+      case "$message" in
+        *getTargets*) result='{"targetInfos":\(targets)}' ;;
+        *) result='{"cookies":[{"name":"X-APPLE-WEBAUTH-USER","value":"user","domain":".icloud.com","path":"/"}]}' ;;
+      esac
+      printf '{"id":%s,"result":%s}\\0' "$id" "$result" >&4
+    done
+    """.write(to: script, atomically: true, encoding: .utf8)
+    try FileManager.default.setAttributes(
+      [.posixPermissions: 0o700], ofItemAtPath: script.path)
+    return try BrowserSignInSession(
+      executableURL: script, startURL: ICloudRegion.global.signInURL)
   }
 
   func testPrivateCookieFileUsesOwnerOnlyPermissions() throws {

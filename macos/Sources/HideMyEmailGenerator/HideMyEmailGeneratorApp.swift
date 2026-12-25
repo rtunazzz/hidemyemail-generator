@@ -1329,6 +1329,8 @@ struct SignInSheet: View {
   @Environment(\.dismiss) private var dismiss
   @State private var stage = ICloudSignInStage.opening
   @State private var signInAttempt = UUID()
+  @State private var needsSecurityKey = false
+  private let browser = SignInBrowser.installed()
 
   var body: some View {
     VStack(spacing: 0) {
@@ -1348,57 +1350,69 @@ struct SignInSheet: View {
         }
         .labelsHidden()
         .frame(width: 110)
-        .disabled(model.isConnecting)
+        .disabled(model.isConnecting || model.signInBrowser != nil)
         Button("Cancel") { dismiss() }
       }
       .padding(16)
 
       Divider()
 
-      ZStack {
-        ICloudWebView(
-          region: model.signInRegion,
-          onStageChange: { newStage in
-            withAnimation(.easeOut(duration: 0.15)) {
-              stage = newStage
-            }
-          },
-          onCookieHeader: { cookieHeader in
-            model.connect(cookieHeader: cookieHeader, region: model.signInRegion)
-          }
-        )
-        .id("\(model.signInRegion.rawValue)-\(signInAttempt)")
+      if needsSecurityKey, model.signInBrowser == nil {
+        securityKeyBanner
+        Divider()
+      }
 
-        if stage != .authentication {
-          ZStack {
-            Color(nsColor: .windowBackgroundColor)
-            if stage == .failed || model.connectionError != nil {
-              VStack(spacing: 12) {
-                Image(systemName: "exclamationmark.triangle.fill")
-                  .font(.title)
-                  .foregroundStyle(.orange)
-                Text("Couldn’t capture the iCloud session.")
-                  .font(.headline)
-                Text("Try Apple’s sign-in again or import a cookie file below.")
-                  .foregroundStyle(.secondary)
-                Button("Try Again") {
-                  model.reconnect()
-                  stage = .opening
-                  signInAttempt = UUID()
-                }
-                .buttonStyle(.borderedProminent)
+      ZStack {
+        if let browser = model.signInBrowser {
+          browserProgress(browser)
+        } else {
+          ICloudWebView(
+            region: model.signInRegion,
+            onSecurityKeyRequest: {
+              withAnimation(.easeOut(duration: 0.15)) { needsSecurityKey = true }
+            },
+            onStageChange: { newStage in
+              withAnimation(.easeOut(duration: 0.15)) {
+                stage = newStage
               }
-            } else {
-              VStack(spacing: 12) {
-                ProgressView()
-                  .controlSize(.large)
-                Text(
-                  stage == .capturing
-                    ? "Finishing iCloud connection…" : "Opening Apple Account…"
-                )
-                .font(.headline)
-                Text("The iCloud website runs only in the background.")
-                  .foregroundStyle(.secondary)
+            },
+            onCookieHeader: { cookieHeader in
+              model.connect(cookieHeader: cookieHeader, region: model.signInRegion)
+            }
+          )
+          .id("\(model.signInRegion.rawValue)-\(signInAttempt)")
+
+          if stage != .authentication {
+            ZStack {
+              Color(nsColor: .windowBackgroundColor)
+              if stage == .failed || model.connectionError != nil {
+                VStack(spacing: 12) {
+                  Image(systemName: "exclamationmark.triangle.fill")
+                    .font(.title)
+                    .foregroundStyle(.orange)
+                  Text("Couldn’t capture the iCloud session.")
+                    .font(.headline)
+                  Text("Try Apple’s sign-in again or import a cookie file below.")
+                    .foregroundStyle(.secondary)
+                  Button("Try Again") {
+                    model.reconnect()
+                    stage = .opening
+                    signInAttempt = UUID()
+                  }
+                  .buttonStyle(.borderedProminent)
+                }
+              } else {
+                VStack(spacing: 12) {
+                  ProgressView()
+                    .controlSize(.large)
+                  Text(
+                    stage == .capturing
+                      ? "Finishing iCloud connection…" : "Opening Apple Account…"
+                  )
+                  .font(.headline)
+                  Text("The iCloud website runs only in the background.")
+                    .foregroundStyle(.secondary)
+                }
               }
             }
           }
@@ -1424,6 +1438,11 @@ struct SignInSheet: View {
             .foregroundStyle(.secondary)
         }
         Spacer()
+        if let browser, model.signInBrowser == nil {
+          Button("Use Passkey or Security Key…") { startBrowserSignIn(browser) }
+            .disabled(model.isConnecting)
+            .help("Sign in with \(browser.name), which supports Touch ID and security keys.")
+        }
         Button("Import Cookie File…") {
           let panel = NSOpenPanel()
           panel.canChooseDirectories = false
@@ -1432,11 +1451,55 @@ struct SignInSheet: View {
             model.importCookie(from: url, region: model.signInRegion)
           }
         }
-        .disabled(model.isConnecting)
+        .disabled(model.isConnecting || model.signInBrowser != nil)
       }
       .font(.subheadline)
       .padding(12)
     }
     .frame(width: 700, height: 520)
+    .onChange(of: model.signInRegion) { _ in needsSecurityKey = false }
+    .onDisappear { model.cancelBrowserSignIn() }
+  }
+
+  private var securityKeyBanner: some View {
+    HStack(spacing: 10) {
+      Image(systemName: "person.badge.key.fill")
+        .foregroundStyle(.blue)
+      Text(
+        browser.map {
+          "Apple is asking for a passkey or security key. Continue in \($0.name) to use it."
+        }
+          ?? "Apple is asking for a passkey or security key. Install Google Chrome, Microsoft Edge, or Brave to use it, or import a cookie file."
+      )
+      .fixedSize(horizontal: false, vertical: true)
+      Spacer()
+      if let browser {
+        Button("Continue in \(browser.name)") { startBrowserSignIn(browser) }
+          .buttonStyle(.borderedProminent)
+          .disabled(model.isConnecting)
+      }
+    }
+    .padding(12)
+    .background(Color.blue.opacity(0.08))
+  }
+
+  private func browserProgress(_ browser: SignInBrowser) -> some View {
+    VStack(spacing: 12) {
+      ProgressView()
+        .controlSize(.large)
+      Text("Finish signing in with \(browser.name)")
+        .font(.headline)
+      Text("Use Touch ID or your security key there. The window closes when iCloud connects.")
+        .foregroundStyle(.secondary)
+      Button("Back") { model.cancelBrowserSignIn() }
+        .disabled(model.isConnecting)
+    }
+    .frame(maxWidth: .infinity, maxHeight: .infinity)
+  }
+
+  private func startBrowserSignIn(_ browser: SignInBrowser) {
+    needsSecurityKey = false
+    stage = .opening
+    model.signInWithBrowser(browser, region: model.signInRegion)
   }
 }
