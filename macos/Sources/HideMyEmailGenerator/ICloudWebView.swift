@@ -81,14 +81,43 @@ enum ICloudSignInStage: Equatable {
   case failed
 }
 
+/// Reports when Apple's page asks for a passkey or security key. WebKit rejects the
+/// request without any visible prompt, so the app has to offer another way in.
+enum SecurityKeyRequestDetector {
+  static let messageName = "securityKeyRequested"
+
+  // Conditional requests only populate autofill and are made on every page load.
+  static let script = """
+    (() => {
+      const credentials = navigator.credentials;
+      if (!credentials || !credentials.get) return;
+      const get = credentials.get.bind(credentials);
+      credentials.get = (options) => {
+        if (options && options.publicKey && options.mediation !== "conditional") {
+          window.webkit.messageHandlers.\(messageName).postMessage(null);
+        }
+        return get(options);
+      };
+    })();
+    """
+
+  static func install(in controller: WKUserContentController, handler: WKScriptMessageHandler) {
+    controller.addUserScript(
+      WKUserScript(source: script, injectionTime: .atDocumentStart, forMainFrameOnly: false))
+    controller.add(handler, name: messageName)
+  }
+}
+
 struct ICloudWebView: NSViewRepresentable {
   let region: ICloudRegion
+  let onSecurityKeyRequest: () -> Void
   let onStageChange: (ICloudSignInStage) -> Void
   let onCookieHeader: (String) -> Void
 
   func makeCoordinator() -> Coordinator {
     Coordinator(
       region: region,
+      onSecurityKeyRequest: onSecurityKeyRequest,
       onStageChange: onStageChange,
       onCookieHeader: onCookieHeader
     )
@@ -99,6 +128,9 @@ struct ICloudWebView: NSViewRepresentable {
     let configuration = WKWebViewConfiguration()
     configuration.websiteDataStore = .nonPersistent()
     configuration.preferences.javaScriptCanOpenWindowsAutomatically = true
+
+    SecurityKeyRequestDetector.install(
+      in: configuration.userContentController, handler: context.coordinator)
 
     let webView = WKWebView(frame: .zero, configuration: configuration)
     context.coordinator.webView = webView
@@ -114,12 +146,17 @@ struct ICloudWebView: NSViewRepresentable {
   static func dismantleNSView(_ webView: WKWebView, coordinator: Coordinator) {
     iCloudSignInLog.notice("Dismantling ephemeral web view")
     webView.configuration.websiteDataStore.httpCookieStore.remove(coordinator)
+    // The content controller retains its handler.
+    webView.configuration.userContentController.removeAllScriptMessageHandlers()
     coordinator.stop()
     webView.stopLoading()
   }
 
-  final class Coordinator: NSObject, WKNavigationDelegate, WKUIDelegate, WKHTTPCookieStoreObserver {
+  final class Coordinator: NSObject, WKNavigationDelegate, WKUIDelegate, WKHTTPCookieStoreObserver,
+    WKScriptMessageHandler
+  {
     let region: ICloudRegion
+    let onSecurityKeyRequest: () -> Void
     let onStageChange: (ICloudSignInStage) -> Void
     let onCookieHeader: (String) -> Void
     weak var webView: WKWebView?
@@ -132,12 +169,22 @@ struct ICloudWebView: NSViewRepresentable {
 
     init(
       region: ICloudRegion,
+      onSecurityKeyRequest: @escaping () -> Void,
       onStageChange: @escaping (ICloudSignInStage) -> Void,
       onCookieHeader: @escaping (String) -> Void
     ) {
       self.region = region
+      self.onSecurityKeyRequest = onSecurityKeyRequest
       self.onStageChange = onStageChange
       self.onCookieHeader = onCookieHeader
+    }
+
+    func userContentController(
+      _ userContentController: WKUserContentController,
+      didReceive message: WKScriptMessage
+    ) {
+      iCloudSignInLog.notice("Apple requested a passkey or security key")
+      onSecurityKeyRequest()
     }
 
     func cookiesDidChange(in cookieStore: WKHTTPCookieStore) {

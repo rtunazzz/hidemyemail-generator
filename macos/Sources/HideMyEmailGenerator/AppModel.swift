@@ -806,6 +806,7 @@ final class AppModel: ObservableObject {
   @Published var showingSignIn = false
   @Published var signInRegion: ICloudRegion = .global
   @Published private(set) var isConnecting = false
+  @Published private(set) var signInBrowser: SignInBrowser?
   @Published private(set) var connectionError: String?
   @Published private(set) var helperError: String?
   @Published private(set) var localAddresses: [LocalAddress] = []
@@ -823,6 +824,8 @@ final class AppModel: ObservableObject {
   private var savedInboxSettings: InboxSettings
   private var savedInboxPassword: String
   private let historyURL: URL?
+  private var browserSignInTask: Task<Void, Never>?
+  private var terminationObserver: (any NSObjectProtocol)?
   private var generationTask: Task<Void, Never>?
   private var runTarget = 0
   private var runLabel = ""
@@ -859,6 +862,20 @@ final class AppModel: ObservableObject {
       self.managementClient = managementClient
     } else {
       self.managementClient = try? CLIClient()
+    }
+
+    DispatchQueue.global(qos: .utility).async { BrowserSignInSession.removeStaleProfiles() }
+    terminationObserver = NotificationCenter.default.addObserver(
+      forName: NSApplication.willTerminateNotification, object: nil, queue: .main
+    ) { [weak self] _ in
+      MainActor.assumeIsolated { self?.cancelBrowserSignIn() }
+      BrowserSignInSession.waitForCleanup()
+    }
+  }
+
+  deinit {
+    if let terminationObserver {
+      NotificationCenter.default.removeObserver(terminationObserver)
     }
   }
 
@@ -933,6 +950,62 @@ final class AppModel: ObservableObject {
     iCloudSignInLog.notice("App model received captured session")
     let context = CLIClient.cookieContext(header: cookieHeader, region: region)
     validateAndSave(context: context, region: region)
+  }
+
+  func signInWithBrowser(_ browser: SignInBrowser, region: ICloudRegion) {
+    guard signInBrowser == nil, !isConnecting else { return }
+    connectionError = nil
+    signInBrowser = browser
+    browserSignInTask = Task { [weak self] in
+      do {
+        let session = try BrowserSignInSession(
+          executableURL: browser.executableURL,
+          startURL: region.signInURL
+        )
+        defer { session.close() }
+        try await withTaskCancellationHandler {
+          var lastHeader: String?
+          while true {
+            try Task.checkCancellation()
+            let cookies = try await session.cookies()
+            try Task.checkCancellation()
+            if let header = ICloudCookieHeader.make(from: cookies, region: region),
+              header != lastHeader
+            {
+              // Apple can set the session cookie before sign-in is complete, so a
+              // rejected session is retried once the cookies change.
+              lastHeader = header
+              guard let self else { return }
+              let context = CLIClient.cookieContext(header: header, region: region)
+              if await self.validateAndSave(context: context, region: region) { return }
+            }
+            try await Task.sleep(nanoseconds: 1_000_000_000)
+          }
+        } onCancel: {
+          session.close()
+        }
+        self?.finishBrowserSignIn(error: nil)
+      } catch {
+        guard !Task.isCancelled else { return }
+        iCloudSignInLog.error("Browser sign-in ended without a session")
+        self?.finishBrowserSignIn(error: error)
+      }
+    }
+  }
+
+  func cancelBrowserSignIn() {
+    browserSignInTask?.cancel()
+    browserSignInTask = nil
+    signInBrowser = nil
+  }
+
+  private func finishBrowserSignIn(error: Error?) {
+    browserSignInTask = nil
+    signInBrowser = nil
+    if let error {
+      connectionError = error.localizedDescription
+    }
+    NSApp?.activate(ignoringOtherApps: true)
   }
 
   func importCookie(from url: URL, region: ICloudRegion) {
@@ -1185,51 +1258,58 @@ final class AppModel: ObservableObject {
   }
 
   private func validateAndSave(context: String, region: ICloudRegion) {
-    guard !isConnecting, let client else { return }
+    Task { await validateAndSave(context: context, region: region) }
+  }
+
+  @discardableResult
+  private func validateAndSave(context: String, region: ICloudRegion) async -> Bool {
+    guard !isConnecting, let client else { return false }
     iCloudSignInLog.notice("Starting local CLI session validation")
     isConnecting = true
     connectionError = nil
 
-    Task {
-      do {
-        let result = try await client.validate(
-          cookieContext: context,
-          region: region
-        )
-        iCloudSignInLog.notice(
-          "Local CLI validation completed; accepted: \(result.ok)"
-        )
-        guard result.ok, let account = result.account else {
-          throw result.error
-            ?? BridgeError(
-              code: nil,
-              message: "Apple did not accept this session.",
-              retryAfter: nil
-            )
-        }
-        let stored = StoredSession(
-          cookieContext: CLIClient.finalizedContext(
-            context,
-            maildomainHost: account.maildomainHost
-          ),
-          region: region,
-          account: account
-        )
-        try KeychainSessionStore.save(stored)
-        session = stored
-        showingSignIn = false
-        iCloudSignInLog.notice("Session saved; sign-in sheet dismissed")
-        isConnecting = false
-        connectionError = nil
-        if resumeAfterAuthentication {
-          resumeAfterAuthentication = false
-          startQueue()
-        }
-      } catch {
-        iCloudSignInLog.error("Local CLI session validation failed")
-        isConnecting = false
+    do {
+      let result = try await client.validate(
+        cookieContext: context,
+        region: region
+      )
+      iCloudSignInLog.notice(
+        "Local CLI validation completed; accepted: \(result.ok)"
+      )
+      guard result.ok, let account = result.account else {
+        throw result.error
+          ?? BridgeError(
+            code: nil,
+            message: "Apple did not accept this session.",
+            retryAfter: nil
+          )
+      }
+      let stored = StoredSession(
+        cookieContext: CLIClient.finalizedContext(
+          context,
+          maildomainHost: account.maildomainHost
+        ),
+        region: region,
+        account: account
+      )
+      try KeychainSessionStore.save(stored)
+      session = stored
+      showingSignIn = false
+      iCloudSignInLog.notice("Session saved; sign-in sheet dismissed")
+      isConnecting = false
+      connectionError = nil
+      if resumeAfterAuthentication {
+        resumeAfterAuthentication = false
+        startQueue()
+      }
+      return true
+    } catch {
+      iCloudSignInLog.error("Local CLI session validation failed")
+      isConnecting = false
+      if !Task.isCancelled {
         connectionError = error.localizedDescription
       }
+      return false
     }
   }
 
