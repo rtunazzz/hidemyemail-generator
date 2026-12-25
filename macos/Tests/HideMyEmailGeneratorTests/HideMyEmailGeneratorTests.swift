@@ -233,6 +233,37 @@ final class HideMyEmailGeneratorTests: XCTestCase {
     }
   }
 
+  func testClosingBrowserSessionRemovesProfile() throws {
+    let session = try fakeBrowser(targets: "[]")
+    XCTAssertTrue(FileManager.default.fileExists(atPath: session.profileURL.path))
+
+    session.close()
+    BrowserSignInSession.waitForCleanup()
+
+    XCTAssertFalse(FileManager.default.fileExists(atPath: session.profileURL.path))
+  }
+
+  func testStaleProfileCleanupKeepsProfilesOfRunningApps() throws {
+    let directory = FileManager.default.temporaryDirectory
+      .appendingPathComponent(UUID().uuidString, isDirectory: true)
+    defer { try? FileManager.default.removeItem(at: directory) }
+    let exited = Process()
+    exited.executableURL = URL(fileURLWithPath: "/usr/bin/true")
+    try exited.run()
+    exited.waitUntilExit()
+    let stale = "HideMyEmail-SignIn-\(exited.processIdentifier)-stale"
+    let kept = ["HideMyEmail-SignIn-\(getpid())-active", "unrelated"]
+    for name in kept + [stale] {
+      try FileManager.default.createDirectory(
+        at: directory.appendingPathComponent(name), withIntermediateDirectories: true)
+    }
+
+    BrowserSignInSession.removeStaleProfiles(in: directory)
+
+    XCTAssertEqual(
+      Set(try FileManager.default.contentsOfDirectory(atPath: directory.path)), Set(kept))
+  }
+
   @MainActor
   func testSecurityKeyRequestIsDetectedButAutofillIsNot() async throws {
     final class Handler: NSObject, WKScriptMessageHandler {

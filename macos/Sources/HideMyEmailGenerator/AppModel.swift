@@ -825,6 +825,7 @@ final class AppModel: ObservableObject {
   private var savedInboxPassword: String
   private let historyURL: URL?
   private var browserSignInTask: Task<Void, Never>?
+  private var terminationObserver: (any NSObjectProtocol)?
   private var generationTask: Task<Void, Never>?
   private var runTarget = 0
   private var runLabel = ""
@@ -861,6 +862,20 @@ final class AppModel: ObservableObject {
       self.managementClient = managementClient
     } else {
       self.managementClient = try? CLIClient()
+    }
+
+    DispatchQueue.global(qos: .utility).async { BrowserSignInSession.removeStaleProfiles() }
+    terminationObserver = NotificationCenter.default.addObserver(
+      forName: NSApplication.willTerminateNotification, object: nil, queue: .main
+    ) { [weak self] _ in
+      MainActor.assumeIsolated { self?.cancelBrowserSignIn() }
+      BrowserSignInSession.waitForCleanup()
+    }
+  }
+
+  deinit {
+    if let terminationObserver {
+      NotificationCenter.default.removeObserver(terminationObserver)
     }
   }
 

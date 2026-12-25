@@ -47,7 +47,10 @@ enum BrowserSignInError: LocalizedError, Equatable {
 /// A private browser window controlled over inherited pipes. No debugging port is
 /// opened, and the temporary profile is deleted when the browser exits.
 final class BrowserSignInSession: @unchecked Sendable {
-  private let profileURL: URL
+  private static let profilePrefix = "HideMyEmail-SignIn-"
+  private static let cleanup = DispatchGroup()
+
+  let profileURL: URL
   private let processID: pid_t
   private let input: FileHandle
   private let output: FileHandle
@@ -59,7 +62,8 @@ final class BrowserSignInSession: @unchecked Sendable {
 
   init(executableURL: URL, startURL: URL) throws {
     profileURL = FileManager.default.temporaryDirectory
-      .appendingPathComponent("HideMyEmail-SignIn-\(UUID().uuidString)", isDirectory: true)
+      .appendingPathComponent(
+        "\(Self.profilePrefix)\(getpid())-\(UUID().uuidString)", isDirectory: true)
     try FileManager.default.createDirectory(
       at: profileURL,
       withIntermediateDirectories: false,
@@ -86,7 +90,7 @@ final class BrowserSignInSession: @unchecked Sendable {
         responses: responses.fileHandleForWriting.fileDescriptor
       )
     } catch {
-      try? FileManager.default.removeItem(at: profileURL)
+      Self.removeProfile(at: profileURL)
       throw error
     }
     try? commands.fileHandleForReading.close()
@@ -112,7 +116,8 @@ final class BrowserSignInSession: @unchecked Sendable {
     let processID = processID
     let profileURL = profileURL
     kill(processID, SIGTERM)
-    DispatchQueue.global(qos: .utility).async {
+    // User-initiated so that quitting the app never waits on throttled work.
+    DispatchQueue.global(qos: .userInitiated).async(group: Self.cleanup) {
       var status: Int32 = 0
       let deadline = Date().addingTimeInterval(5)
       while waitpid(processID, &status, WNOHANG) == 0 {
@@ -123,7 +128,44 @@ final class BrowserSignInSession: @unchecked Sendable {
         }
         usleep(50_000)
       }
-      try? FileManager.default.removeItem(at: profileURL)
+      Self.removeProfile(at: profileURL)
+    }
+  }
+
+  /// Blocks until closed browsers have exited and their profiles are gone. The
+  /// profile holds a signed-in session, so it must not outlive the app.
+  static func waitForCleanup() {
+    _ = cleanup.wait(timeout: .now() + 8)
+  }
+
+  /// Removes profiles left by an app process that crashed or was killed.
+  static func removeStaleProfiles(
+    in directory: URL = FileManager.default.temporaryDirectory
+  ) {
+    let names = (try? FileManager.default.contentsOfDirectory(atPath: directory.path)) ?? []
+    for name in names where name.hasPrefix(profilePrefix) {
+      let owner = name.dropFirst(profilePrefix.count).prefix { $0 != "-" }
+      guard let processID = pid_t(owner), processID > 0,
+        kill(processID, 0) == -1, errno == ESRCH
+      else { continue }
+      removeProfile(at: directory.appendingPathComponent(name, isDirectory: true))
+    }
+  }
+
+  private static func removeProfile(at url: URL) {
+    // Browser helper processes can still be writing just after the browser exits.
+    for attempt in 1...5 {
+      do {
+        try FileManager.default.removeItem(at: url)
+        return
+      } catch {
+        guard FileManager.default.fileExists(atPath: url.path) else { return }
+        if attempt == 5 {
+          iCloudSignInLog.error("Could not delete the temporary browser profile")
+        } else {
+          usleep(200_000)
+        }
+      }
     }
   }
 
